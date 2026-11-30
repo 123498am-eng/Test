@@ -87,6 +87,7 @@ class UiShotTest {
     @Test fun cameraPerson() = tryScreen<PersonActivity>("${tag}_cam_person", 891)
     @Test fun cameraLiveTool() = tryScreen<LiveToolActivity>("${tag}_cam_livetool", 891, mapOf("tool" to "squat"))
     @Test fun cameraPlate() = tryScreen<PlateActivity>("${tag}_cam_plate", 891)
+    @Test fun cameraChess() = tryScreen<ChessActivity>("${tag}_cam_chess", 891)
     @Test fun photoToolLip() = screen<PhotoToolActivity>("${tag}_phototool_lip", 700, mapOf("tool" to "lip"))
     @Test fun utilityLink() = screen<UtilityActivity>("${tag}_utility_link", 700, mapOf("tool" to "link"))
     @Test fun photoInfo() {

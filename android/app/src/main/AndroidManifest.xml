@@ -55,6 +55,7 @@
         <activity android:name=".SensorActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".NetworkActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".NetToolActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ChessActivity" android:exported="false" android:screenOrientation="portrait" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

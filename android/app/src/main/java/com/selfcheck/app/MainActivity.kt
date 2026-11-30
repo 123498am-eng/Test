@@ -83,6 +83,7 @@ class MainActivity : ComponentActivity() {
             Feature("🧰", "도구 모음", "사진·카메라·보안·네트워크 ${ToolsActivity.countLabel(this)}", 0xFFFEF3C7.toInt()) { go(ToolsActivity::class.java) },
             Feature("🔌", "포트 검사", "IP로 열린 포트 점검", 0xFFCFFAFE.toInt(), true) { startActivity(Intent(this, NetworkActivity::class.java).putExtra("tool", "port_scan")) },
             Feature("🌐", "IP 찾기", "내 IP·Wi-Fi 기기·도메인", 0xFFFEF9C3.toInt(), true) { startActivity(Intent(this, NetworkActivity::class.java).putExtra("tool", "my_ip")) },
+            Feature("♟️", "체스 수 추천", "카메라로 보고 다음 수 알려줘요", 0xFFE2E8F0.toInt(), true) { go(ChessActivity::class.java) },
             Feature("🚗", "번호판 인식", "카메라로 읽어 목록 저장", 0xFFDCFCE7.toInt()) { go(PlateActivity::class.java) },
             Feature("🔎", "번호판 조회", "종류·용도 풀이", 0xFFCCFBF1.toInt()) { go(PlateLookupActivity::class.java) },
             Feature("🚶", "사람 인식", "인원 수·관절·자세", 0xFFFFE4E6.toInt()) { go(PersonActivity::class.java) },
