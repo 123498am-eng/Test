@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.PixelFormat
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
@@ -16,8 +17,10 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.Size
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -60,6 +63,12 @@ class ChessScreenActivity : ComponentActivity() {
     @Volatile private var searching = false
     @Volatile private var capturing = false
     @Volatile private var overlayShown = false
+    @Volatile private var usingCalibOverlay = false
+    private var pendingOverlayCalibration = false
+    private var calibWindowManager: WindowManager? = null
+    private var calibOverlayView: View? = null
+    private var calibOverlayCanvas: ChessOverlay? = null
+    private var calibStatusText: TextView? = null
     private val history = java.util.Collections.synchronizedList(ArrayList<String>())
     private val corners = ArrayList<Pair<Double, Double>>()
     private var lastObs: Array<SquareObs>? = null
@@ -92,12 +101,23 @@ class ChessScreenActivity : ComponentActivity() {
             capturing = true
             captureBtn.text = "화면 보기 끄기"
             updateInstructionText()
+            offerOverlayCalibration()
         } else {
             status.text = "화면 캡처를 허락해야 이 모드를 쓸 수 있어요"
         }
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onResume() {
+        super.onResume()
+        if (pendingOverlayCalibration && Settings.canDrawOverlays(this) && capturing && !usingCalibOverlay &&
+            (phase == ChessPhase.CALIBRATE || phase == ChessPhase.CONFIRM_SETUP)
+        ) {
+            pendingOverlayCalibration = false
+            startCalibOverlay()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -147,6 +167,7 @@ class ChessScreenActivity : ComponentActivity() {
 
     /** systemInitiated=true: 끄기 버튼이 아니라 안드로이드/기기 쪽에서 캡처가 먼저 끝났을 때 */
     private fun stopScreenCapture(systemInitiated: Boolean = false) {
+        stopCalibOverlay()
         captureService?.stopCapture()
         if (boundToService) { runCatching { unbindService(connection) }; boundToService = false }
         captureService = null
@@ -187,6 +208,89 @@ class ChessScreenActivity : ComponentActivity() {
         status.text = "화면 구석에 작은 추천 수 창이 떴어요. 보드를 가리면 끌어서 옮기고, 눌러서 이 앱을 다시 열 수 있어요.\n이제 체스 앱으로 전체 화면 전환해도 괜찮아요(뒤로가기나 최근 앱에서 체스 앱으로 전환)."
     }
 
+    /**
+     * 분할 화면 없이, 체스 앱을 전체 화면으로 둔 채로 바로 보정할 수 있도록 — 화면 캡처가 시작되자마자
+     * 바로 제안합니다. "다른 앱 위에 표시" 권한이 있으면 투명한 보정용 창을 띄우고, 없으면 설정으로
+     * 안내하되, 거절해도 예전처럼 분할 화면으로 계속 쓸 수 있습니다(이 제안은 선택 사항).
+     */
+    private fun offerOverlayCalibration() {
+        if (usingCalibOverlay || phase == ChessPhase.PLAYING || phase == ChessPhase.GAME_OVER) return
+        if (!Settings.canDrawOverlays(this)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("분할 화면 없이 바로 보정하기")
+                .setMessage("체스 앱을 전체 화면으로 둔 채로도 보정할 수 있도록, '다른 앱 위에 표시' 권한을 한 번 켜 주세요. 켜지 않아도 지금처럼 분할 화면으로 계속 쓸 수 있어요.")
+                .setPositiveButton("설정 열기") { _, _ -> pendingOverlayCalibration = true; startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                .setNegativeButton("분할 화면으로 계속", null)
+                .show()
+            return
+        }
+        startCalibOverlay()
+    }
+
+    /** 지금 보정 탭을 실제로 받고 있는 그림판 — 투명 보정 창이 떠 있으면 그쪽, 아니면 이 앱 자체 화면 */
+    private fun activeOverlay(): ChessOverlay = calibOverlayCanvas ?: overlay
+
+    private fun startCalibOverlay() {
+        if (usingCalibOverlay) return
+        val wm = getSystemService(WindowManager::class.java)
+        val host = FrameLayout(this)
+        val calOverlay = ChessOverlay(this) { x, y -> onTap(x, y) }
+        calOverlay.frameSize = frameSize
+        host.addView(calOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setBackgroundColor(Color.argb(190, 0, 0, 0)); setPadding(dp(10), dp(8), dp(10), dp(8)) }
+        val instr = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; setPadding(0, 0, dp(8), 0) }
+        bar.addView(instr, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        bar.addView(Button(this).apply { text = "다시 보정"; textSize = 10f; UiKit.styleButton(this, BtnStyle.ON_DARK, 10f, 4); setOnClickListener { recalibrate() } })
+        bar.addView(Button(this).apply { text = "분할 화면으로"; textSize = 10f; UiKit.styleButton(this, BtnStyle.ON_DARK, 10f, 4); setOnClickListener { exitCalibOverlayToActivity() } })
+        host.addView(bar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        )
+        val added = runCatching { wm.addView(host, params) }.isSuccess
+        if (!added) { status.text = "오버레이를 띄우지 못했어요 — 분할 화면으로 계속할게요"; return }
+
+        calibWindowManager = wm
+        calibOverlayView = host
+        calibOverlayCanvas = calOverlay
+        calibStatusText = instr
+        usingCalibOverlay = true
+        updateCalibOverlayText()
+        moveTaskToBack(true)
+    }
+
+    private fun stopCalibOverlay() {
+        calibOverlayView?.let { v -> runCatching { calibWindowManager?.removeView(v) } }
+        calibOverlayView = null; calibOverlayCanvas = null; calibStatusText = null; calibWindowManager = null
+        usingCalibOverlay = false
+    }
+
+    private fun updateCalibOverlayText() {
+        calibStatusText?.text = when (phase) {
+            ChessPhase.CALIBRATE -> "체스판의 네 모서리를, 아무 곳에서나 시작해서 시계 방향으로 눌러주세요 (${corners.size}/4)"
+            ChessPhase.CONFIRM_SETUP -> "기물을 표준 시작 배치로 두고, 화면을 한 번 눌러 확인하세요"
+            else -> ""
+        }
+    }
+
+    private fun exitCalibOverlayToActivity() {
+        stopCalibOverlay()
+        startActivity(Intent(this, ChessScreenActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
+    /** 보정용 투명 창을 쓰던 중이었다면, 끝나자마자 (분할 화면용 화면을 보여주지 않고) 바로 작은 추천 수 창으로 넘어감 */
+    private fun enterPlayingFromCalibOverlay() {
+        stopCalibOverlay()
+        captureService?.showOverlay()
+        captureService?.updateOverlay("다음 수를 계산하고 있어요…")
+        overlayShown = true
+        overlayBtn.text = "오버레이 끄기"
+    }
+
     // ------------------------------------------------------------------ 화면 흐름 (ChessActivity와 동일한 로직)
     private fun updateInstructionText() {
         if (!capturing) { status.text = "먼저 위에 있는 '화면 보기 시작'을 눌러 화면 캡처를 허락해 주세요.\n분할 화면으로 체스판이 보이는 앱을 같이 띄워 두세요."; return }
@@ -200,19 +304,20 @@ class ChessScreenActivity : ComponentActivity() {
 
     private fun onTap(xView: Float, yView: Float) {
         if (!capturing) return
+        val ov = activeOverlay()
         if (phase == ChessPhase.CALIBRATE) {
             val fw = frameSize.width; val fh = frameSize.height
-            if (fw <= 1 || overlay.width <= 0) return
-            val m = FillCenter(overlay.width, overlay.height, fw, fh)
+            if (fw <= 1 || ov.width <= 0) return
+            val m = FillCenter(ov.width, ov.height, fw, fh)
             val fx = ((xView - m.ox) / m.s).toDouble(); val fy = ((yView - m.oy) / m.s).toDouble()
             corners += Pair(fx, fy)
-            overlay.corners = corners.toList()
+            ov.corners = corners.toList()
             if (corners.size == 4) {
                 calibration = BoardCalibration.fromCorners(corners[0], corners[1], corners[2], corners[3])
-                overlay.calibration = calibration
+                ov.calibration = calibration
                 phase = ChessPhase.CONFIRM_SETUP
             }
-            updateInstructionText(); overlay.postInvalidate()
+            updateInstructionText(); updateCalibOverlayText(); ov.postInvalidate()
         } else if (phase == ChessPhase.CONFIRM_SETUP) {
             confirmSetupRequested = true
         }
@@ -220,8 +325,9 @@ class ChessScreenActivity : ComponentActivity() {
 
     private fun recalibrate() {
         phase = ChessPhase.CALIBRATE; corners.clear(); calibration = null; fit = null; orientationIdx = 0
-        overlay.corners = emptyList(); overlay.calibration = null; overlay.suggestFrom = null; overlay.suggestTo = null
-        updateInstructionText(); overlay.postInvalidate()
+        val ov = activeOverlay()
+        ov.corners = emptyList(); ov.calibration = null; ov.suggestFrom = null; ov.suggestTo = null
+        updateInstructionText(); updateCalibOverlayText(); ov.postInvalidate()
     }
 
     private fun newGame() {
@@ -306,8 +412,9 @@ class ChessScreenActivity : ComponentActivity() {
     private fun onScreenFrame(bmp: Bitmap) {
         frameSize = Size(bmp.width, bmp.height)
         overlay.frameSize = frameSize
-        overlay.previewBitmap = bmp
-        overlay.postInvalidate()
+        calibOverlayCanvas?.let { it.frameSize = frameSize }
+        // 보정용 투명 창이 떠 있을 때는 실제 화면이 바로 비쳐 보이니, 캡처한 사진을 따로 그릴 필요가 없음
+        if (!usingCalibOverlay) { overlay.previewBitmap = bmp; overlay.postInvalidate() }
         captureExec.execute { analyze(bmp) }
     }
 
@@ -324,6 +431,7 @@ class ChessScreenActivity : ComponentActivity() {
                     runOnUiThread {
                         phase = ChessPhase.PLAYING
                         status.text = if (result.mismatches == 0) "시작 배치를 확인했어요" else "표준 배치와 다르게 보인 칸이 ${result.mismatches}개 있었지만 시작 배치로 보고 진행해요(화질·보정 때문일 수 있어요)"
+                        if (usingCalibOverlay) enterPlayingFromCalibOverlay()
                         refreshSuggestion()
                     }
                 }
