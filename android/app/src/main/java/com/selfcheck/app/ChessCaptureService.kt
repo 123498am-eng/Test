@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -19,6 +21,14 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import kotlin.math.abs
 
 /**
  * 폰 화면을 그대로 읽는 서비스 (안드로이드 "화면 캡처" 권한 필요 — MediaProjection).
@@ -48,6 +58,10 @@ class ChessCaptureService : Service() {
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: View? = null
+    private var overlayText: TextView? = null
 
     // 최신 안드로이드는 createVirtualDisplay 전에 콜백을 등록해 두지 않으면 바로 예외를 던짐
     // (화면 캡처가 중간에 끝났을 때 — 예: 사용자가 시스템 알림에서 "중지"를 누를 때 — 자원을 정리하라는 뜻)
@@ -123,6 +137,7 @@ class ChessCaptureService : Service() {
     }
 
     fun stopCapture() {
+        hideOverlay()
         runCatching { virtualDisplay?.release() }; virtualDisplay = null
         runCatching { imageReader?.close() }; imageReader = null
         runCatching { projection?.unregisterCallback(projectionCallback) }
@@ -130,6 +145,68 @@ class ChessCaptureService : Service() {
         onFrame = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    // ------------------------------------------------------------------ 다른 앱 위에 떠 있는 작은 추천 수 창
+    /**
+     * 체스 앱을 전체 화면으로 볼 때도 추천 수를 보려면, 안드로이드의 "다른 앱 위에 표시" 권한으로
+     * 화면 맨 위에 작게 떠 있는 창을 띄웁니다(분할 화면을 계속 쓰지 않아도 됨). 캡처된 화면에
+     * 이 창도 같이 찍히므로, 보드를 가리지 않는 구석으로 끌어서 옮길 수 있게 했습니다.
+     */
+    fun showOverlay() {
+        if (overlayView != null || !Settings.canDrawOverlays(this)) return
+        val wm = getSystemService(WindowManager::class.java)
+        windowManager = wm
+        val d = resources.displayMetrics.density
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = (16 * d).toInt(); y = (120 * d).toInt() }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((12 * d).toInt(), (8 * d).toInt(), (12 * d).toInt(), (8 * d).toInt())
+            background = GradientDrawable().apply { setColor(Color.argb(235, 18, 18, 22)); cornerRadius = 10 * d; setStroke((1 * d).toInt(), Color.argb(120, 255, 210, 60)) }
+        }
+        card.addView(TextView(this).apply { text = "⠿ 체스 수 추천 (끌어서 옮기기 · 눌러서 열기)"; setTextColor(Color.rgb(170, 170, 178)); textSize = 9f })
+        val text = TextView(this).apply { setTextColor(Color.rgb(255, 225, 110)); textSize = 13f; setPadding(0, (3 * d).toInt(), 0, 0) }
+        overlayText = text
+        card.addView(text)
+
+        val openApp = PendingIntent.getActivity(
+            this, 1, Intent(this, ChessScreenActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        card.setOnTouchListener(object : View.OnTouchListener {
+            var startRawX = 0f; var startRawY = 0f; var startX = 0; var startY = 0; var moved = false
+            override fun onTouch(v: View, ev: MotionEvent): Boolean {
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { startRawX = ev.rawX; startRawY = ev.rawY; startX = params.x; startY = params.y; moved = false }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dx = (ev.rawX - startRawX).toInt(); val dy = (ev.rawY - startRawY).toInt()
+                        if (abs(dx) > 8 || abs(dy) > 8) moved = true
+                        params.x = startX + dx; params.y = startY + dy
+                        runCatching { windowManager?.updateViewLayout(card, params) }
+                    }
+                    MotionEvent.ACTION_UP -> if (!moved) runCatching { openApp.send() }
+                }
+                return true
+            }
+        })
+
+        runCatching { wm.addView(card, params) }.onFailure { return }
+        overlayView = card
+    }
+
+    /** 추천 수가 새로 나올 때마다 호출 — 오버레이가 꺼져 있으면 그냥 무시됨 */
+    fun updateOverlay(text: String) { overlayText?.text = text }
+
+    fun hideOverlay() {
+        overlayView?.let { v -> runCatching { windowManager?.removeView(v) } }
+        overlayView = null; overlayText = null; windowManager = null
     }
 
     override fun onDestroy() {

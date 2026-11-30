@@ -9,9 +9,11 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
 import android.util.Size
 import android.view.Gravity
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -43,6 +45,7 @@ class ChessScreenActivity : ComponentActivity() {
     private lateinit var moveText: TextView
     private lateinit var strengthBtn: Button
     private lateinit var captureBtn: Button
+    private lateinit var overlayBtn: Button
     private val captureExec = Executors.newSingleThreadExecutor()
     private val searchExec = Executors.newSingleThreadExecutor()
 
@@ -56,6 +59,7 @@ class ChessScreenActivity : ComponentActivity() {
     @Volatile private var confirmSetupRequested = false
     @Volatile private var searching = false
     @Volatile private var capturing = false
+    @Volatile private var overlayShown = false
     private val history = java.util.Collections.synchronizedList(ArrayList<String>())
     private val corners = ArrayList<Pair<Double, Double>>()
     private var lastObs: Array<SquareObs>? = null
@@ -111,14 +115,16 @@ class ChessScreenActivity : ComponentActivity() {
         moveText = TextView(this).apply { setTextColor(Color.rgb(255, 225, 110)); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(6)); setTypeface(null, android.graphics.Typeface.BOLD) }
         bottom.addView(status); bottom.addView(moveText)
         val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun btn(t: String, f: (Button) -> Unit) = Button(this).apply { text = t; textSize = 11f; UiKit.styleButton(this, BtnStyle.ON_DARK, 11f, 6); setOnClickListener { f(this) } }
-            .also { bar.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
-        captureBtn = btn("화면 보기 시작") { if (capturing) stopScreenCapture() else startScreenCapture() }
-        btn("다시 보정") { recalibrate() }
-        btn("새 게임") { newGame() }
-        btn("수 고르기") { pickMoveManually() }
-        strengthBtn = btn("난이도: ${strength.label}") { b -> strength = Strength.entries[(Strength.entries.indexOf(strength) + 1) % Strength.entries.size]; b.text = "난이도: ${strength.label}"; refreshSuggestion() }
-        bottom.addView(bar)
+        val bar2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, 0) }
+        fun btn(row: LinearLayout, t: String, f: (Button) -> Unit) = Button(this).apply { text = t; textSize = 11f; UiKit.styleButton(this, BtnStyle.ON_DARK, 11f, 6); setOnClickListener { f(this) } }
+            .also { row.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+        captureBtn = btn(bar, "화면 보기 시작") { if (capturing) stopScreenCapture() else startScreenCapture() }
+        btn(bar, "다시 보정") { recalibrate() }
+        btn(bar, "새 게임") { newGame() }
+        overlayBtn = btn(bar2, "다른 화면 위에 표시") { toggleOverlay() }
+        btn(bar2, "수 고르기") { pickMoveManually() }
+        strengthBtn = btn(bar2, "난이도: ${strength.label}") { b -> strength = Strength.entries[(Strength.entries.indexOf(strength) + 1) % Strength.entries.size]; b.text = "난이도: ${strength.label}"; refreshSuggestion() }
+        bottom.addView(bar); bottom.addView(bar2)
         root.addView(bottom, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
         setContentView(root)
 
@@ -145,13 +151,40 @@ class ChessScreenActivity : ComponentActivity() {
         if (boundToService) { runCatching { unbindService(connection) }; boundToService = false }
         captureService = null
         capturing = false
+        overlayShown = false
         captureBtn.text = "화면 보기 시작"
+        overlayBtn.text = "다른 화면 위에 표시"
         overlay.previewBitmap = null; overlay.postInvalidate()
         if (systemInitiated) {
             status.text = "화면 캡처가 멈췄어요. 흔한 원인: ① (안드로이드 13 이하에서) 허락 창에서 '화면 하나만 공유'를 선택했는데 다른 화면으로 넘어갔거나 ② 기기의 배터리 절전 기능이 이 앱을 백그라운드에서 꺼버렸을 수 있어요.\n'화면 보기 시작'을 다시 눌러 보세요. 그래도 계속 멈추면 설정 → 배터리에서 이 앱의 배터리 사용을 '제한 없음'으로 바꿔 보세요."
         } else {
             updateInstructionText()
         }
+    }
+
+    /** 체스 앱을 전체 화면으로 보면서도 추천 수를 보려면 쓰는, 다른 앱 위에 떠 있는 작은 창 */
+    private fun toggleOverlay() {
+        if (overlayShown) {
+            captureService?.hideOverlay()
+            overlayShown = false
+            overlayBtn.text = "다른 화면 위에 표시"
+            return
+        }
+        if (!capturing) { status.text = "먼저 '화면 보기 시작'을 눌러 화면 캡처를 켜 주세요"; return }
+        if (!Settings.canDrawOverlays(this)) {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("다른 화면 위에 표시 권한 필요")
+                .setMessage("체스 앱을 전체 화면으로 보면서도 추천 수를 보려면, 안드로이드의 '다른 앱 위에 표시' 권한이 필요해요. 설정 화면에서 이 앱을 켜 주신 뒤, 다시 이 버튼을 눌러 주세요.")
+                .setPositiveButton("설정 열기") { _, _ -> startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))) }
+                .setNegativeButton("취소", null)
+                .show()
+            return
+        }
+        captureService?.showOverlay()
+        captureService?.updateOverlay(moveText.text.toString().ifBlank { "다음 수를 계산하고 있어요…" })
+        overlayShown = true
+        overlayBtn.text = "오버레이 끄기"
+        status.text = "화면 구석에 작은 추천 수 창이 떴어요. 보드를 가리면 끌어서 옮기고, 눌러서 이 앱을 다시 열 수 있어요.\n이제 체스 앱으로 전체 화면 전환해도 괜찮아요(뒤로가기나 최근 앱에서 체스 앱으로 전환)."
     }
 
     // ------------------------------------------------------------------ 화면 흐름 (ChessActivity와 동일한 로직)
@@ -210,12 +243,13 @@ class ChessScreenActivity : ComponentActivity() {
 
     private fun showSuggestion(r: ChessEngine.SearchResult) {
         val mv = r.move
-        if (mv == null) { moveText.text = ""; overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate(); return }
+        if (mv == null) { moveText.text = ""; overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate(); if (overlayShown) captureService?.updateOverlay("둘 수 있는 수가 없어요"); return }
         val san = ChessNotation.san(board, mv)
         val ko = ChessNotation.koreanDescription(board, mv)
         val scoreTxt = r.mateIn?.let { if (it > 0) "외통까지 ${it}수" else "상대가 외통까지 ${-it}수 — 불리해요" } ?: "평가 %+.1f".format(r.scoreCp / 100.0)
         moveText.text = "$ko\n$san · $scoreTxt"
         overlay.suggestFrom = nominalSquare(mv.from); overlay.suggestTo = nominalSquare(mv.to); overlay.postInvalidate()
+        if (overlayShown) captureService?.updateOverlay("$ko\n$san · $scoreTxt")
     }
 
     /** 체스 규칙상의 "진짜" 칸 → 네 모서리를 탭한 순서 기준으로 그 칸이 실제로 있는 자리 (오버레이 그리기용) */
@@ -264,6 +298,7 @@ class ChessScreenActivity : ComponentActivity() {
             GameStatus.ONGOING -> ""
         }
         overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate()
+        if (overlayShown) captureService?.updateOverlay(moveText.text.toString())
     }
 
     // ------------------------------------------------------------------ 화면 캡처 프레임 처리
