@@ -70,6 +70,7 @@ class ChessScreenActivity : ComponentActivity() {
             captureService = svc
             boundToService = true
             svc.onFrame = { bmp -> onScreenFrame(bmp) }
+            svc.onProjectionStopped = { runOnUiThread { if (capturing) stopScreenCapture() } }
             pendingProjection?.let { (code, data) -> svc.start(code, data) }
             pendingProjection = null
         }

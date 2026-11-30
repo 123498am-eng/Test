@@ -42,9 +42,26 @@ class ChessCaptureService : Service() {
     /** 화면을 한 장 읽을 때마다 불림 (화면 전체 크기의 비트맵) */
     var onFrame: ((Bitmap) -> Unit)? = null
 
+    /** 캡처가 (끄기 버튼이 아니라) 시스템 쪽에서 먼저 끝났을 때 불림 — 예: 상태 표시줄 알림에서 "중지"를 눌렀을 때 */
+    var onProjectionStopped: (() -> Unit)? = null
+
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+
+    // 최신 안드로이드는 createVirtualDisplay 전에 콜백을 등록해 두지 않으면 바로 예외를 던짐
+    // (화면 캡처가 중간에 끝났을 때 — 예: 사용자가 시스템 알림에서 "중지"를 누를 때 — 자원을 정리하라는 뜻)
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            runCatching { virtualDisplay?.release() }; virtualDisplay = null
+            runCatching { imageReader?.close() }; imageReader = null
+            projection = null
+            onFrame = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            onProjectionStopped?.invoke()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -74,6 +91,7 @@ class ChessCaptureService : Service() {
         val mgr = getSystemService(MediaProjectionManager::class.java)
         val proj = mgr.getMediaProjection(resultCode, data) ?: return
         projection = proj
+        proj.registerCallback(projectionCallback, Handler(Looper.getMainLooper()))
 
         val metrics = resources.displayMetrics
         val w = metrics.widthPixels.coerceAtLeast(1)
@@ -107,6 +125,7 @@ class ChessCaptureService : Service() {
     fun stopCapture() {
         runCatching { virtualDisplay?.release() }; virtualDisplay = null
         runCatching { imageReader?.close() }; imageReader = null
+        runCatching { projection?.unregisterCallback(projectionCallback) }
         runCatching { projection?.stop() }; projection = null
         onFrame = null
         stopForeground(STOP_FOREGROUND_REMOVE)
