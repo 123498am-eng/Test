@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 체스: 폰이 한 대뿐일 때 분할 화면으로 내 화면에 뜬 체스판을 읽는 모드 (켜져 있는 동안 상태 표시줄 알림이 뜸) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- 소음 측정·동영상 녹화 소리 (사용할 때만 묻습니다) -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 앱 권한 점검: 설치된 앱 목록 보기 (휴대폰 안에서만 확인, 밖으로 보내지 않음) -->
@@ -56,6 +58,7 @@
         <activity android:name=".NetworkActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".NetToolActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ChessActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".ChessScreenActivity" android:exported="false" android:screenOrientation="portrait" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -69,5 +72,10 @@
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
+
+        <service
+            android:name=".ChessCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

@@ -37,9 +37,10 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.util.concurrent.Executors
 
-private enum class ChessPhase { CALIBRATE, CONFIRM_SETUP, PLAYING, GAME_OVER }
+// ChessActivity(카메라)와 ChessScreenActivity(내 화면 보기)가 같이 씀
+enum class ChessPhase { CALIBRATE, CONFIRM_SETUP, PLAYING, GAME_OVER }
 
-private enum class Strength(val label: String, val depth: Int, val ms: Long) {
+enum class Strength(val label: String, val depth: Int, val ms: Long) {
     EASY("쉬움", 3, 500), NORMAL("보통", 5, 1200), STRONG("강함", 7, 2500)
 }
 
@@ -265,15 +266,13 @@ class ChessActivity : ComponentActivity() {
             if (phase == ChessPhase.CONFIRM_SETUP) {
                 if (confirmSetupRequested) {
                     confirmSetupRequested = false
-                    val rawBright = BoardSampler.sampleBrightness(bmp, cal)
                     // 네 모서리를 어디서부터 시계 방향으로 눌렀든(회전 네 가지) 표준 시작 배치와 가장 잘 맞는
                     // 방향을 자동으로 찾음 — 물리 체스판이든, 화면에 뜬(상대에 따라 돌아가 보이는) 체스판이든.
-                    val result = OrientationDetect.detect(rawBright)
-                    val mismatches = SetupCheck.check(Array(64) { i -> SquareClassifier.classify(result.remappedBrightness[i], result.fit.emptyBaseline[i], result.fit.midpoint, result.fit.occThreshold) })
+                    val result = ChessFrame.confirmSetup(bmp, cal)
                     fit = result.fit; orientationIdx = result.orientationIndex
                     runOnUiThread {
                         phase = ChessPhase.PLAYING
-                        status.text = if (mismatches.isEmpty()) "시작 배치를 확인했어요" else "표준 배치와 다르게 보인 칸이 ${mismatches.size}개 있었지만 시작 배치로 보고 진행해요(조명·보정 때문일 수 있어요)"
+                        status.text = if (result.mismatches == 0) "시작 배치를 확인했어요" else "표준 배치와 다르게 보인 칸이 ${result.mismatches}개 있었지만 시작 배치로 보고 진행해요(조명·보정 때문일 수 있어요)"
                         refreshSuggestion()
                     }
                 }
@@ -282,10 +281,8 @@ class ChessActivity : ComponentActivity() {
             if (phase != ChessPhase.PLAYING) { bmp.recycle(); return }
             val f = fit
             if (f == null) { bmp.recycle(); return }
-            val rawBright = BoardSampler.sampleBrightness(bmp, cal)
+            val obs = ChessFrame.observe(bmp, cal, f, orientationIdx)
             bmp.recycle()
-            val bright = OrientationDetect.remapByIndex(rawBright, orientationIdx)
-            val obs = Array(64) { i -> SquareClassifier.classify(bright[i], f.emptyBaseline[i], f.midpoint, f.occThreshold) }
             processObservation(obs)
         } catch (e: Exception) {
             runOnUiThread { status.text = "인식 중 오류: ${e.message}" }
@@ -335,6 +332,9 @@ class ChessOverlay(ctx: Context, private val onTap: (Float, Float) -> Unit) : Vi
     @Volatile var corners: List<Pair<Double, Double>> = emptyList()
     @Volatile var suggestFrom: Int? = null
     @Volatile var suggestTo: Int? = null
+    /** 카메라는 PreviewView 가 따로 그려 주지만, 화면 캡처 모드는 미리보기가 따로 없어서 여기에 직접 그림 */
+    @Volatile var previewBitmap: Bitmap? = null
+    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val d = resources.displayMetrics.density
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * d; color = Color.argb(150, 255, 255, 255) }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(255, 210, 60) }
@@ -348,6 +348,11 @@ class ChessOverlay(ctx: Context, private val onTap: (Float, Float) -> Unit) : Vi
         if (fw <= 1) return
         val m = FillCenter(width, height, fw, fh)
         fun pt(p: Pair<Double, Double>) = Pair(m.x(p.first.toFloat()), m.y(p.second.toFloat()))
+
+        previewBitmap?.let { bmp ->
+            val mtx = Matrix().apply { setScale(m.s, m.s); postTranslate(m.ox, m.oy) }
+            c.drawBitmap(bmp, mtx, bmpPaint)
+        }
 
         for (p in corners) { val (x, y) = pt(p); c.drawCircle(x, y, 9 * d, dotPaint) }
 

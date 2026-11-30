@@ -1,0 +1,324 @@
+package com.selfcheck.app
+
+import android.app.Activity
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import android.os.IBinder
+import android.util.Size
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import java.util.concurrent.Executors
+
+/**
+ * 카메라 대신 "내 화면"을 캡처해서 체스판을 인식하는 화면 — 휴대폰이 한 대뿐일 때, 분할 화면으로
+ * 체스 앱을 한쪽에 띄워 놓고 이 화면으로 읽는 용도.
+ *
+ * 체스 규칙·엔진·보정·칸 분류·방향 자동 감지·수 추론은 [ChessActivity](카메라 모드)와 완전히
+ * 같은 코드([ChessFrame] 등 공유 로직)를 쓰고, 여기서 다른 건 사진을 "카메라로 찍기" 대신
+ * "화면을 그대로 캡처하기"([ChessCaptureService], 안드로이드 MediaProjection API)로 얻는다는 점뿐입니다.
+ *
+ * 화면 캡처는 안드로이드 정책상 사용자가 직접 허락 창에서 "시작"을 눌러야 하고, 켜져 있는 동안
+ * 상태 표시줄에 "화면을 캡처 중" 알림이 계속 떠요(안드로이드가 모든 앱에 강제하는 것이라 끌 수 없음).
+ */
+class ChessScreenActivity : ComponentActivity() {
+    private lateinit var overlay: ChessOverlay
+    private lateinit var status: TextView
+    private lateinit var moveText: TextView
+    private lateinit var strengthBtn: Button
+    private lateinit var captureBtn: Button
+    private val captureExec = Executors.newSingleThreadExecutor()
+    private val searchExec = Executors.newSingleThreadExecutor()
+
+    @Volatile private var phase = ChessPhase.CALIBRATE
+    @Volatile private var calibration: BoardCalibration? = null
+    @Volatile private var fit: CalibrationFit.Fit? = null
+    @Volatile private var orientationIdx: Int = 0
+    @Volatile private var board: Board = Board.startPos()
+    @Volatile private var frameSize = Size(1, 1)
+    @Volatile private var strength = Strength.NORMAL
+    @Volatile private var confirmSetupRequested = false
+    @Volatile private var searching = false
+    @Volatile private var capturing = false
+    private val history = java.util.Collections.synchronizedList(ArrayList<String>())
+    private val corners = ArrayList<Pair<Double, Double>>()
+    private var lastObs: Array<SquareObs>? = null
+    private var stableCount = 0
+    private var lastAppliedAt = 0L
+
+    private var captureService: ChessCaptureService? = null
+    private var boundToService = false
+    private var pendingProjection: Pair<Int, Intent>? = null
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val svc = (binder as? ChessCaptureService.LocalBinder)?.service ?: return
+            captureService = svc
+            boundToService = true
+            svc.onFrame = { bmp -> onScreenFrame(bmp) }
+            pendingProjection?.let { (code, data) -> svc.start(code, data) }
+            pendingProjection = null
+        }
+        override fun onServiceDisconnected(name: ComponentName?) { captureService = null; boundToService = false }
+    }
+
+    private val askProjection = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            pendingProjection = Pair(result.resultCode, data)
+            ContextCompat.startForegroundService(this, Intent(this, ChessCaptureService::class.java))
+            bindService(Intent(this, ChessCaptureService::class.java), connection, Context.BIND_AUTO_CREATE)
+            capturing = true
+            captureBtn.text = "화면 보기 끄기"
+            updateInstructionText()
+        } else {
+            status.text = "화면 캡처를 허락해야 이 모드를 쓸 수 있어요"
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        overlay = ChessOverlay(this) { x, y -> onTap(x, y) }
+        root.addView(overlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+
+        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(10), dp(10), dp(10), dp(6)); gravity = Gravity.CENTER_VERTICAL }
+        top.addView(Button(this).apply { text = "‹"; textSize = 20f; UiKit.styleButton(this, BtnStyle.ON_DARK, 18f, 4); setOnClickListener { finish() } }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        top.addView(TextView(this).apply { text = "체스 수 추천 — 내 화면 보기"; setTextColor(Color.WHITE); textSize = 16f; setTypeface(null, android.graphics.Typeface.BOLD); setPadding(dp(10), 0, 0, 0) })
+        root.addView(top, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+
+        val bottom = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(10)); setBackgroundColor(Color.argb(180, 0, 0, 0)) }
+        status = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; gravity = Gravity.CENTER; setLineSpacing(0f, 1.1f) }
+        moveText = TextView(this).apply { setTextColor(Color.rgb(255, 225, 110)); textSize = 18f; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(6)); setTypeface(null, android.graphics.Typeface.BOLD) }
+        bottom.addView(status); bottom.addView(moveText)
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun btn(t: String, f: (Button) -> Unit) = Button(this).apply { text = t; textSize = 11f; UiKit.styleButton(this, BtnStyle.ON_DARK, 11f, 6); setOnClickListener { f(this) } }
+            .also { bar.addView(it, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(2), 0, dp(2), 0) }) }
+        captureBtn = btn("화면 보기 시작") { if (capturing) stopScreenCapture() else startScreenCapture() }
+        btn("다시 보정") { recalibrate() }
+        btn("새 게임") { newGame() }
+        btn("수 고르기") { pickMoveManually() }
+        strengthBtn = btn("난이도: ${strength.label}") { b -> strength = Strength.entries[(Strength.entries.indexOf(strength) + 1) % Strength.entries.size]; b.text = "난이도: ${strength.label}"; refreshSuggestion() }
+        bottom.addView(bar)
+        root.addView(bottom, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
+        setContentView(root)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) { override fun handleOnBackPressed() { finish() } })
+
+        updateInstructionText()
+    }
+
+    private fun startScreenCapture() {
+        val mgr = getSystemService(MediaProjectionManager::class.java)
+        status.text = "화면 캡처를 허락하는 창이 뜰 거예요 — 허락하면 지금 이 화면 전체가 캡처돼요"
+        askProjection.launch(mgr.createScreenCaptureIntent())
+    }
+
+    private fun stopScreenCapture() {
+        captureService?.stopCapture()
+        if (boundToService) { runCatching { unbindService(connection) }; boundToService = false }
+        captureService = null
+        capturing = false
+        captureBtn.text = "화면 보기 시작"
+        overlay.previewBitmap = null; overlay.postInvalidate()
+        updateInstructionText()
+    }
+
+    // ------------------------------------------------------------------ 화면 흐름 (ChessActivity와 동일한 로직)
+    private fun updateInstructionText() {
+        if (!capturing) { status.text = "먼저 위에 있는 '화면 보기 시작'을 눌러 화면 캡처를 허락해 주세요.\n분할 화면으로 체스판이 보이는 앱을 같이 띄워 두세요."; return }
+        status.text = when (phase) {
+            ChessPhase.CALIBRATE -> "화면에 보이는 체스판의 네 모서리를, 아무 곳에서나 시작해서 시계 방향으로 눌러주세요 (${corners.size}/4)"
+            ChessPhase.CONFIRM_SETUP -> "기물을 표준 시작 배치로 띄워 두고, 화면을 한 번 눌러 확인하세요 — 어느 방향으로 보이는지는 이때 자동으로 알아내요"
+            ChessPhase.PLAYING -> "${ChessNotation.sideNameKo(board.sideToMove)} 차례 — 추천한 수를 실제로 두면 자동으로 넘어가요"
+            ChessPhase.GAME_OVER -> "게임이 끝났어요 — '새 게임'을 눌러 다시 시작하세요"
+        }
+    }
+
+    private fun onTap(xView: Float, yView: Float) {
+        if (!capturing) return
+        if (phase == ChessPhase.CALIBRATE) {
+            val fw = frameSize.width; val fh = frameSize.height
+            if (fw <= 1 || overlay.width <= 0) return
+            val m = FillCenter(overlay.width, overlay.height, fw, fh)
+            val fx = ((xView - m.ox) / m.s).toDouble(); val fy = ((yView - m.oy) / m.s).toDouble()
+            corners += Pair(fx, fy)
+            overlay.corners = corners.toList()
+            if (corners.size == 4) {
+                calibration = BoardCalibration.fromCorners(corners[0], corners[1], corners[2], corners[3])
+                overlay.calibration = calibration
+                phase = ChessPhase.CONFIRM_SETUP
+            }
+            updateInstructionText(); overlay.postInvalidate()
+        } else if (phase == ChessPhase.CONFIRM_SETUP) {
+            confirmSetupRequested = true
+        }
+    }
+
+    private fun recalibrate() {
+        phase = ChessPhase.CALIBRATE; corners.clear(); calibration = null; fit = null; orientationIdx = 0
+        overlay.corners = emptyList(); overlay.calibration = null; overlay.suggestFrom = null; overlay.suggestTo = null
+        updateInstructionText(); overlay.postInvalidate()
+    }
+
+    private fun newGame() {
+        board = Board.startPos(); history.clear(); lastObs = null; stableCount = 0
+        phase = if (calibration != null) ChessPhase.CONFIRM_SETUP else ChessPhase.CALIBRATE
+        moveText.text = ""; overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate()
+        updateInstructionText()
+    }
+
+    private fun refreshSuggestion() {
+        if (phase != ChessPhase.PLAYING || searching) return
+        searching = true
+        val b = board; val s = strength
+        searchExec.execute {
+            val r = ChessEngine.bestMove(b, s.depth, s.ms)
+            runOnUiThread { searching = false; if (phase == ChessPhase.PLAYING && board === b) showSuggestion(r) }
+        }
+    }
+
+    private fun showSuggestion(r: ChessEngine.SearchResult) {
+        val mv = r.move
+        if (mv == null) { moveText.text = ""; overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate(); return }
+        val san = ChessNotation.san(board, mv)
+        val ko = ChessNotation.koreanDescription(board, mv)
+        val scoreTxt = r.mateIn?.let { if (it > 0) "외통까지 ${it}수" else "상대가 외통까지 ${-it}수 — 불리해요" } ?: "평가 %+.1f".format(r.scoreCp / 100.0)
+        moveText.text = "$ko\n$san · $scoreTxt"
+        overlay.suggestFrom = nominalSquare(mv.from); overlay.suggestTo = nominalSquare(mv.to); overlay.postInvalidate()
+    }
+
+    /** 체스 규칙상의 "진짜" 칸 → 네 모서리를 탭한 순서 기준으로 그 칸이 실제로 있는 자리 (오버레이 그리기용) */
+    private fun nominalSquare(trueSq: Int): Int {
+        val (nf, nr) = OrientationDetect.ROTATIONS[orientationIdx](fileOf(trueSq), rankOf(trueSq))
+        return squareOf(nf, nr)
+    }
+
+    private fun pickMoveManually() {
+        if (phase == ChessPhase.CALIBRATE || phase == ChessPhase.GAME_OVER) return
+        val legal = MoveGen.legalMoves(board)
+        if (legal.isEmpty()) return
+        val sans = legal.map { ChessNotation.san(board, it, legal) }
+        android.app.AlertDialog.Builder(this).setTitle("방금 둔 수를 고르세요 (합법 수만 보여줘요)")
+            .setItems(sans.toTypedArray()) { _, i -> applyConfirmedMove(legal[i]) }
+            .setNegativeButton("취소", null).show()
+    }
+
+    private fun askPromotionChoice(obs: Array<SquareObs>) {
+        val squares = MoveInference.ambiguousPromotionSquares(board, obs) ?: return
+        val options = arrayOf("퀸", "룩", "비숍", "나이트")
+        val types = arrayOf(PieceType.QUEEN, PieceType.ROOK, PieceType.BISHOP, PieceType.KNIGHT)
+        android.app.AlertDialog.Builder(this).setTitle("무엇으로 승진했나요?")
+            .setItems(options) { _, i -> applyConfirmedMove(Move(squares.first, squares.second, types[i])) }
+            .setCancelable(false).show()
+    }
+
+    private fun applyConfirmedMove(move: Move) {
+        val prevKey = board.positionKey()
+        val next = board.clone(); next.applyMove(move)
+        history.add(prevKey)
+        board = next
+        lastObs = null; stableCount = 0; lastAppliedAt = System.currentTimeMillis()
+        val st = gameStatus(board, history)
+        if (st == GameStatus.ONGOING) { phase = ChessPhase.PLAYING; updateInstructionText(); refreshSuggestion() } else { phase = ChessPhase.GAME_OVER; showGameOver(st) }
+    }
+
+    private fun showGameOver(st: GameStatus) {
+        updateInstructionText()
+        moveText.text = when (st) {
+            GameStatus.CHECKMATE -> "체크메이트! ${ChessNotation.sideNameKo(board.sideToMove.opposite())} 승리"
+            GameStatus.STALEMATE -> "스테일메이트 — 무승부"
+            GameStatus.DRAW_INSUFFICIENT_MATERIAL -> "남은 기물로는 외통을 낼 수 없어요 — 무승부"
+            GameStatus.DRAW_50_MOVE -> "50수 규칙으로 무승부"
+            GameStatus.DRAW_REPETITION -> "같은 위치가 세 번 나와서 무승부"
+            GameStatus.ONGOING -> ""
+        }
+        overlay.suggestFrom = null; overlay.suggestTo = null; overlay.postInvalidate()
+    }
+
+    // ------------------------------------------------------------------ 화면 캡처 프레임 처리
+    /** [ChessCaptureService] 가 화면을 한 장 캡처할 때마다 메인 스레드에서 불림 */
+    private fun onScreenFrame(bmp: Bitmap) {
+        frameSize = Size(bmp.width, bmp.height)
+        overlay.frameSize = frameSize
+        overlay.previewBitmap = bmp
+        overlay.postInvalidate()
+        captureExec.execute { analyze(bmp) }
+    }
+
+    private fun analyze(bmp: Bitmap) {
+        try {
+            val cal = calibration
+            if (cal == null || phase == ChessPhase.CALIBRATE) return
+
+            if (phase == ChessPhase.CONFIRM_SETUP) {
+                if (confirmSetupRequested) {
+                    confirmSetupRequested = false
+                    val result = ChessFrame.confirmSetup(bmp, cal)
+                    fit = result.fit; orientationIdx = result.orientationIndex
+                    runOnUiThread {
+                        phase = ChessPhase.PLAYING
+                        status.text = if (result.mismatches == 0) "시작 배치를 확인했어요" else "표준 배치와 다르게 보인 칸이 ${result.mismatches}개 있었지만 시작 배치로 보고 진행해요(화질·보정 때문일 수 있어요)"
+                        refreshSuggestion()
+                    }
+                }
+                return
+            }
+            if (phase != ChessPhase.PLAYING) return
+            val f = fit ?: return
+            val obs = ChessFrame.observe(bmp, cal, f, orientationIdx)
+            processObservation(obs)
+        } catch (e: Exception) {
+            runOnUiThread { status.text = "인식 중 오류: ${e.message}" }
+        }
+    }
+
+    private fun observeExpected(b: Board): Array<SquareObs> = Array(64) { i -> val p = b.sq[i]; if (p == null) SquareObs.EMPTY else if (p.side == Side.WHITE) SquareObs.WHITE else SquareObs.BLACK }
+
+    private fun obsCompatible(a: Array<SquareObs>, b: Array<SquareObs>): Boolean {
+        for (i in 0 until 64) { if (a[i] == SquareObs.UNKNOWN || b[i] == SquareObs.UNKNOWN) continue; if (a[i] != b[i]) return false }
+        return true
+    }
+
+    private fun processObservation(obs: Array<SquareObs>) {
+        val prev = lastObs
+        stableCount = if (prev != null && obsCompatible(prev, obs)) stableCount + 1 else 1
+        lastObs = obs
+        if (stableCount < STABLE_FRAMES) return
+        if (obsCompatible(observeExpected(board), obs)) return
+        val now = System.currentTimeMillis()
+        if (now - lastAppliedAt < 700) return
+        val b = board
+        val move = MoveInference.infer(b, obs)
+        if (move == null) {
+            if (MoveInference.isAmbiguousPromotion(b, obs)) runOnUiThread { if (board === b) askPromotionChoice(obs) }
+            return
+        }
+        lastAppliedAt = now
+        runOnUiThread { if (board === b) applyConfirmedMove(move) }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (capturing) stopScreenCapture()
+        captureExec.shutdown(); searchExec.shutdown()
+    }
+
+    companion object { private const val STABLE_FRAMES = 4 }
+}

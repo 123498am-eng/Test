@@ -42,6 +42,7 @@ class ToolsActivity : ColumnActivity() {
             entries += Entry("문서·글자·색", "번호판 조회", "번호판 글자로 차량 종류·용도 풀이 + 공식 조회 서비스 연결 (소유자 조회 없음)") { Intent(ctx, PlateLookupActivity::class.java) }
             for (t in LiveTools.ALL) entries += Entry("실시간 카메라", t.title, t.desc) { Intent(ctx, LiveToolActivity::class.java).putExtra("tool", t.id) }
             entries += Entry("실시간 카메라", "체스 수 추천", "카메라로 체스판을 비추면 다음 수를 알려줘요 (모서리 보정 · 시작 배치 확인 후 자동 추적)") { Intent(ctx, ChessActivity::class.java) }
+            entries += Entry("실시간 카메라", "체스 수 추천 (내 화면 보기)", "휴대폰이 한 대뿐일 때, 분할 화면으로 내 화면에 뜬 체스판을 읽어서 다음 수를 알려줘요") { Intent(ctx, ChessScreenActivity::class.java) }
             for ((id, title, desc) in UtilityActivity.TOOLS) if (id != "privacy") entries += Entry("보안·생활", title, desc) { Intent(ctx, UtilityActivity::class.java).putExtra("tool", id) }
             for ((id, title, desc) in NetworkActivity.TOOLS) entries += Entry("네트워크", title, desc) { Intent(ctx, NetworkActivity::class.java).putExtra("tool", id) }
             for (t in NetToolbox.ALL) entries += Entry(t.group, t.title, t.desc) { Intent(ctx, NetToolActivity::class.java).putExtra("tool", t.id) }

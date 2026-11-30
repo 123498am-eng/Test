@@ -70,6 +70,28 @@ object BoardSampler {
     }
 }
 
+/**
+ * 보정된 사진 한 장 → (설정 확인 단계면) 방향 자동 감지 결과, (게임 중이면) 64칸 관찰값.
+ * 카메라로 찍든 화면을 캡처하든 사진 한 장을 처리하는 방법은 완전히 같아서, 두 화면([ChessActivity]·
+ * [ChessScreenActivity])이 이 하나의 함수를 같이 씁니다(따로 구현해서 서로 어긋나는 버그를 막음).
+ */
+object ChessFrame {
+    data class SetupResult(val fit: CalibrationFit.Fit, val orientationIndex: Int, val mismatches: Int)
+
+    fun confirmSetup(bmp: Bitmap, cal: BoardCalibration): SetupResult {
+        val rawBright = BoardSampler.sampleBrightness(bmp, cal)
+        val detected = OrientationDetect.detect(rawBright)
+        val obs = Array(64) { i -> SquareClassifier.classify(detected.remappedBrightness[i], detected.fit.emptyBaseline[i], detected.fit.midpoint, detected.fit.occThreshold) }
+        return SetupResult(detected.fit, detected.orientationIndex, SetupCheck.check(obs).size)
+    }
+
+    fun observe(bmp: Bitmap, cal: BoardCalibration, fit: CalibrationFit.Fit, orientationIndex: Int): Array<SquareObs> {
+        val rawBright = BoardSampler.sampleBrightness(bmp, cal)
+        val bright = OrientationDetect.remapByIndex(rawBright, orientationIndex)
+        return Array(64) { i -> SquareClassifier.classify(bright[i], fit.emptyBaseline[i], fit.midpoint, fit.occThreshold) }
+    }
+}
+
 /** 칸 하나의 밝기 측정값으로 "비었는지/흰 기물/검은 기물"을 판단 (추측이 애매하면 UNKNOWN) */
 object SquareClassifier {
     /** now: 지금 밝기(0~255), emptyBaseline: 보정할 때(빈 보드) 이 칸의 밝기 */
