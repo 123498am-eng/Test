@@ -7,7 +7,9 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.util.Size
@@ -70,7 +72,7 @@ class ChessScreenActivity : ComponentActivity() {
             captureService = svc
             boundToService = true
             svc.onFrame = { bmp -> onScreenFrame(bmp) }
-            svc.onProjectionStopped = { runOnUiThread { if (capturing) stopScreenCapture() } }
+            svc.onProjectionStopped = { runOnUiThread { if (capturing) stopScreenCapture(systemInitiated = true) } }
             pendingProjection?.let { (code, data) -> svc.start(code, data) }
             pendingProjection = null
         }
@@ -127,18 +129,29 @@ class ChessScreenActivity : ComponentActivity() {
 
     private fun startScreenCapture() {
         val mgr = getSystemService(MediaProjectionManager::class.java)
-        status.text = "화면 캡처를 허락하는 창이 뜰 거예요 — 허락하면 지금 이 화면 전체가 캡처돼요"
-        askProjection.launch(mgr.createScreenCaptureIntent())
+        // 안드로이드 14부터는 허락 창에 "전체 화면" 대신 "앱 하나만 공유"를 고를 수 있게 돼 있는데,
+        // "앱 하나만"을 고르면 그 앱에서 벗어나는(=분할 화면으로 체스 앱을 보는) 순간 안드로이드가
+        // 자동으로 캡처를 멈춰 버립니다(기기 설계상 그런 것). 그래서 애초에 "전체 화면"만 허락하도록
+        // 강제해서, 사용자가 잘못 고를 일이 없게 합니다.
+        val intent = if (Build.VERSION.SDK_INT >= 34) mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mgr.createScreenCaptureIntent()
+        status.text = "화면 캡처를 허락하는 창이 뜰 거예요 — 허락하면 지금부터 화면 전체가 캡처돼요"
+        askProjection.launch(intent)
     }
 
-    private fun stopScreenCapture() {
+    /** systemInitiated=true: 끄기 버튼이 아니라 안드로이드/기기 쪽에서 캡처가 먼저 끝났을 때 */
+    private fun stopScreenCapture(systemInitiated: Boolean = false) {
         captureService?.stopCapture()
         if (boundToService) { runCatching { unbindService(connection) }; boundToService = false }
         captureService = null
         capturing = false
         captureBtn.text = "화면 보기 시작"
         overlay.previewBitmap = null; overlay.postInvalidate()
-        updateInstructionText()
+        if (systemInitiated) {
+            status.text = "화면 캡처가 멈췄어요. 흔한 원인: ① (안드로이드 13 이하에서) 허락 창에서 '화면 하나만 공유'를 선택했는데 다른 화면으로 넘어갔거나 ② 기기의 배터리 절전 기능이 이 앱을 백그라운드에서 꺼버렸을 수 있어요.\n'화면 보기 시작'을 다시 눌러 보세요. 그래도 계속 멈추면 설정 → 배터리에서 이 앱의 배터리 사용을 '제한 없음'으로 바꿔 보세요."
+        } else {
+            updateInstructionText()
+        }
     }
 
     // ------------------------------------------------------------------ 화면 흐름 (ChessActivity와 동일한 로직)
