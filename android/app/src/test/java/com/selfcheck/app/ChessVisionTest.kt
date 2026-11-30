@@ -131,6 +131,61 @@ class ChessVisionTest {
         assertFalse(MoveInference.isAmbiguousPromotion(board, garbage))
     }
 
+    // ---------------------------------------------------------------- 보정 방향 자동 감지 (물리 보드·화면 공통)
+    @Test fun eightSymmetriesAreDistinctBijectionsOfTheGrid() {
+        val seen = HashSet<List<Pair<Pair<Int, Int>, Pair<Int, Int>>>>()
+        for (sym in OrientationDetect.SYMMETRIES) {
+            // (입력, 출력) 짝 전부: 이게 서로 달라야 "다른 대칭"인 거지, 출력 칸들의 집합은 어느 대칭이든
+            // 어차피 64칸 전부라 서로 같아서(전단사라서) 구별이 안 됨
+            val pairs = (0 until 8).flatMap { f -> (0 until 8).map { r -> (f to r) to sym(f, r) } }
+            val outputs = pairs.map { it.second }
+            assertEquals("64칸을 겹침 없이 전부 가리켜야 함", 64, outputs.toSet().size)
+            for ((_, out) in pairs) assertTrue("범위 밖: $out", out.first in 0..7 && out.second in 0..7)
+            assertTrue("여덟 대칭이 서로 달라야 함", seen.add(pairs))
+        }
+    }
+
+    private fun syntheticStartBrightness(): DoubleArray = DoubleArray(64) { i ->
+        val p = Board.startPos().sq[i]
+        when { p == null -> if (CalibrationFit.isLightSquare(i)) 200.0 else 80.0; p.side == Side.WHITE -> 235.0; else -> 30.0 }
+    }
+
+    /** scrambled[sq(sym(f,r))] = trueBright[sq(f,r)] — "진짜 (f,r) 칸의 밝기가, sym 이 가리키는 자리에서 찍혔다" */
+    private fun scrambleBy(trueBright: DoubleArray, sym: (Int, Int) -> Pair<Int, Int>): DoubleArray {
+        val out = DoubleArray(64)
+        for (f in 0 until 8) for (r in 0 until 8) { val (sf, sr) = sym(f, r); out[squareOf(sf, sr)] = trueBright[squareOf(f, r)] }
+        return out
+    }
+
+    @Test fun detectRecoversTheTrueRotationWhenUserStartedTappingFromADifferentCorner() {
+        // 네 가지 "회전"(거울상 아님)으로 일부러 섞어서 "사용자가 다른 모서리부터 시계 방향으로 눌렀다"는
+        // 상황을 흉내 냄. detect() 는 회전만 찾아보므로(설계상 거울상은 아예 후보에 없음) 정확히 되찾아야 함.
+        val trueBright = syntheticStartBrightness()
+        for ((symIdx, sym) in OrientationDetect.ROTATIONS.withIndex()) {
+            val scrambled = scrambleBy(trueBright, sym)
+            val result = OrientationDetect.detect(scrambled)
+            assertEquals("회전 #$symIdx 를 되찾아야 함", 0, result.mismatches)
+            assertEquals("회전 #$symIdx 색인", symIdx, result.orientationIndex)
+            for (i in 0 until 64) assertEquals("회전 #$symIdx 칸 $i", trueBright[i], result.remappedBrightness[i], 1e-9)
+        }
+    }
+
+    @Test fun detectPrefersIdentityWhenAlreadyCorrect() {
+        assertEquals(0, OrientationDetect.detect(syntheticStartBrightness()).orientationIndex)
+    }
+
+    @Test fun identityAndAPureMirrorAreIndistinguishableByOccupancyAlone_whichIsWhyDetectOnlySearchesRotations() {
+        // 설계 근거를 그대로 시험으로 남겨 둠: 표준 시작 배치는 "좌우 뒤집기"를 적용해도 점유·색 패턴이
+        // 완전히 똑같아 보입니다(퀸 d1 과 킹 e1 이 서로 자리를 바꿔도 "흰 기물이 있다"는 건 똑같으니까요).
+        // 그래서 거울상은 detect() 의 후보에서 아예 뺐습니다(ROTATIONS 만 찾아봄).
+        val trueBright = syntheticStartBrightness()
+        val mirrorSym = OrientationDetect.SYMMETRIES[4] // 좌우 뒤집기
+        val mirrored = scrambleBy(trueBright, mirrorSym)
+        val fitMirrored = CalibrationFit.fromStartingPosition(mirrored)
+        val obsMirrored = Array(64) { i -> SquareClassifier.classify(mirrored[i], fitMirrored.emptyBaseline[i], fitMirrored.midpoint, fitMirrored.occThreshold) }
+        assertTrue("좌우 뒤집힌 것도 '표준 배치'로 보여서 어긋난 칸이 없어야 함(그래서 못 가려냄)", SetupCheck.check(obsMirrored).isEmpty())
+    }
+
     @Test fun unknownSquaresDoNotBlockAMatch() {
         val board = Board.startPos()
         val after = board.clone(); after.applyMove(Move(parseSquareName("e2")!!, parseSquareName("e4")!!))

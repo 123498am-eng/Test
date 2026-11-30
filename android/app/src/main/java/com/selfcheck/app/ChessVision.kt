@@ -181,3 +181,63 @@ object SetupCheck {
         return out
     }
 }
+
+/**
+ * 네 모서리를 "어디서부터" 눌렀는지는 몰라도 되게 해 줍니다 — 물리 체스판이든,
+ * **본인의 다른 기기 화면에 뜬 체스판**(온라인 체스 사이트·앱이 상대에 따라 보드를 180도 뒤집어
+ * 보여 주는 경우 포함)이든 마찬가지입니다. 보정 때 찍은 네 모서리 사진은 "칸 (0,0)이 첫 번째로
+ * 누른 모서리"라는 **임의의** 가정으로 64칸 밝기를 뽑는데, 사용자가 실제로 어느 모서리부터
+ * 눌렀느냐에 따라 그 가정이 0·90·180·270도 돌아가 있을 수 있습니다.
+ *
+ * 다만 "**시계 방향으로** 눌러 주세요"는 꼭 지켜야 합니다 — 시계 방향이라는 기준 자체가 좌우
+ * 뒤집기(거울상)를 미리 배제해서, 표준 시작 배치의 색(흰/검)·점유 패턴만으로는 "그대로"와
+ * "좌우만 뒤집힌 것"을 구별할 수 없는 문제(퀸과 킹처럼 같은 줄의 두 칸이 서로 자리를 바꿔도
+ * 점유 패턴은 똑같아 보임)를 피합니다. 네 방향 회전은 서로 구별되므로(흰 기물이 있는 줄이
+ * 통째로 달라져 보임) 이 네 가지 중에서만 고르면 안전합니다.
+ */
+object OrientationDetect {
+    /** 네 방향 회전: (file,rank) 자리에 "실제로는" 어느 (file,rank) 가 있는지. 거울상(좌우·대각선 뒤집기)은
+     * 일부러 넣지 않았습니다 — 표준 시작 배치만으로는 "그대로"와 구별되지 않을 수 있어서, 시계 방향으로만
+     * 누르게 해서 아예 생기지 않게 막습니다. */
+    val ROTATIONS: List<(Int, Int) -> Pair<Int, Int>> = listOf(
+        { f, r -> f to r },                 // 그대로
+        { f, r -> (7 - f) to (7 - r) },     // 180도 회전
+        { f, r -> r to (7 - f) },           // 90도 회전
+        { f, r -> (7 - r) to f },           // 270도 회전
+    )
+
+    /** 위 네 가지에 거울상 네 가지(좌우·상하·대각선·반대각선 뒤집기)를 더한 정사각형의 대칭 전부 8가지.
+     * detect() 는 이 중 회전 네 가지만 찾아보지만, remapByIndex 는 여덟 가지 색인 전부를 받습니다. */
+    val SYMMETRIES: List<(Int, Int) -> Pair<Int, Int>> = ROTATIONS + listOf(
+        { f, r -> (7 - f) to r },           // 좌우 뒤집기
+        { f, r -> f to (7 - r) },           // 상하 뒤집기
+        { f, r -> r to f },                 // 대각선 뒤집기
+        { f, r -> (7 - r) to (7 - f) },     // 반대각선 뒤집기
+    )
+
+    fun remapByIndex(bright: DoubleArray, orientationIndex: Int): DoubleArray {
+        val sym = SYMMETRIES[orientationIndex]
+        return DoubleArray(64) { i -> val f = fileOf(i); val r = rankOf(i); val (sf, sr) = sym(f, r); bright[squareOf(sf, sr)] }
+    }
+
+    data class Result(val orientationIndex: Int, val mismatches: Int, val fit: CalibrationFit.Fit, val remappedBrightness: DoubleArray)
+
+    /**
+     * rawBright: 네 모서리를 "(0,0)이 첫 번째로 누른 모서리"라는 임의의 가정으로 보정한 상태에서, 표준
+     * 시작 배치라고 확인받은 순간 잰 64칸 밝기(사용자가 시계 방향으로 눌렀다고 전제). 네 가지 회전을 각각
+     * 적용해 보고, 그 결과를 기준으로 다시 보정했을 때 표준 시작 배치와 어긋나는 칸이 가장 적은 것을
+     * 고릅니다(여러 후보가 똑같이 좋아도 먼저 나온 걸 고름 — "그대로"가 첫 번째라 애매하면 돌리지 않는
+     * 쪽을 선호).
+     */
+    fun detect(rawBright: DoubleArray): Result {
+        var best: Result? = null
+        for (idx in ROTATIONS.indices) {
+            val remapped = remapByIndex(rawBright, idx)
+            val fit = CalibrationFit.fromStartingPosition(remapped)
+            val obs = Array(64) { i -> SquareClassifier.classify(remapped[i], fit.emptyBaseline[i], fit.midpoint, fit.occThreshold) }
+            val mismatches = SetupCheck.check(obs).size
+            if (best == null || mismatches < best.mismatches) best = Result(idx, mismatches, fit, remapped)
+        }
+        return best!!
+    }
+}

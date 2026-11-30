@@ -66,6 +66,7 @@ class ChessActivity : ComponentActivity() {
     @Volatile private var phase = ChessPhase.CALIBRATE
     @Volatile private var calibration: BoardCalibration? = null
     @Volatile private var fit: CalibrationFit.Fit? = null
+    @Volatile private var orientationIdx: Int = 0
     @Volatile private var board: Board = Board.startPos()
     @Volatile private var frameSize = Size(1, 1)
     @Volatile private var strength = Strength.NORMAL
@@ -139,8 +140,8 @@ class ChessActivity : ComponentActivity() {
     // ------------------------------------------------------------------ 화면 흐름
     private fun updateInstructionText() {
         status.text = when (phase) {
-            ChessPhase.CALIBRATE -> "백 기준 왼쪽 아래(a1) 모서리부터 시계 방향으로 네 모서리를 눌러주세요 (${corners.size}/4)"
-            ChessPhase.CONFIRM_SETUP -> "기물을 표준 시작 배치로 놓고, 화면을 한 번 눌러 확인하세요"
+            ChessPhase.CALIBRATE -> "체스판(또는 체스판이 보이는 내 다른 기기 화면)의 네 모서리를, 아무 곳에서나 시작해서 시계 방향으로 눌러주세요 (${corners.size}/4)"
+            ChessPhase.CONFIRM_SETUP -> "기물을 표준 시작 배치로 놓고(화면이면 그 상태로 띄워 두고), 화면을 한 번 눌러 확인하세요 — 어느 방향으로 찍었는지는 이때 자동으로 알아내요"
             ChessPhase.PLAYING -> "${ChessNotation.sideNameKo(board.sideToMove)} 차례 — 추천한 수를 실제로 두면 자동으로 넘어가요"
             ChessPhase.GAME_OVER -> "게임이 끝났어요 — '새 게임'을 눌러 다시 시작하세요"
         }
@@ -166,7 +167,7 @@ class ChessActivity : ComponentActivity() {
     }
 
     private fun recalibrate() {
-        phase = ChessPhase.CALIBRATE; corners.clear(); calibration = null; fit = null
+        phase = ChessPhase.CALIBRATE; corners.clear(); calibration = null; fit = null; orientationIdx = 0
         overlay.corners = emptyList(); overlay.calibration = null; overlay.suggestFrom = null; overlay.suggestTo = null
         updateInstructionText(); overlay.postInvalidate()
     }
@@ -195,7 +196,15 @@ class ChessActivity : ComponentActivity() {
         val ko = ChessNotation.koreanDescription(board, mv)
         val scoreTxt = r.mateIn?.let { if (it > 0) "외통까지 ${it}수" else "상대가 외통까지 ${-it}수 — 불리해요" } ?: "평가 %+.1f".format(r.scoreCp / 100.0)
         moveText.text = "$ko\n$san · $scoreTxt"
-        overlay.suggestFrom = mv.from; overlay.suggestTo = mv.to; overlay.postInvalidate()
+        // 보드 방향이 돌아가 있을 수 있어서(화면에 뜬 체스판이 180도로 보이는 경우 등), 엔진이 말하는
+        // "진짜 칸"을 보정이 실제로 가리키는 자리(탭한 순서 기준 자리)로 바꿔서 표시해야 함
+        overlay.suggestFrom = nominalSquare(mv.from); overlay.suggestTo = nominalSquare(mv.to); overlay.postInvalidate()
+    }
+
+    /** 체스 규칙상의 "진짜" 칸 → 네 모서리를 탭한 순서 기준으로 그 칸이 실제로 있는 자리 (오버레이 그리기용) */
+    private fun nominalSquare(trueSq: Int): Int {
+        val (nf, nr) = OrientationDetect.ROTATIONS[orientationIdx](fileOf(trueSq), rankOf(trueSq))
+        return squareOf(nf, nr)
     }
 
     private fun pickMoveManually() {
@@ -256,11 +265,12 @@ class ChessActivity : ComponentActivity() {
             if (phase == ChessPhase.CONFIRM_SETUP) {
                 if (confirmSetupRequested) {
                     confirmSetupRequested = false
-                    val bright = BoardSampler.sampleBrightness(bmp, cal)
-                    val f = CalibrationFit.fromStartingPosition(bright)
-                    val obs = Array(64) { i -> SquareClassifier.classify(bright[i], f.emptyBaseline[i], f.midpoint, f.occThreshold) }
-                    val mismatches = SetupCheck.check(obs)
-                    fit = f
+                    val rawBright = BoardSampler.sampleBrightness(bmp, cal)
+                    // 네 모서리를 어디서부터 시계 방향으로 눌렀든(회전 네 가지) 표준 시작 배치와 가장 잘 맞는
+                    // 방향을 자동으로 찾음 — 물리 체스판이든, 화면에 뜬(상대에 따라 돌아가 보이는) 체스판이든.
+                    val result = OrientationDetect.detect(rawBright)
+                    val mismatches = SetupCheck.check(Array(64) { i -> SquareClassifier.classify(result.remappedBrightness[i], result.fit.emptyBaseline[i], result.fit.midpoint, result.fit.occThreshold) })
+                    fit = result.fit; orientationIdx = result.orientationIndex
                     runOnUiThread {
                         phase = ChessPhase.PLAYING
                         status.text = if (mismatches.isEmpty()) "시작 배치를 확인했어요" else "표준 배치와 다르게 보인 칸이 ${mismatches.size}개 있었지만 시작 배치로 보고 진행해요(조명·보정 때문일 수 있어요)"
@@ -272,8 +282,9 @@ class ChessActivity : ComponentActivity() {
             if (phase != ChessPhase.PLAYING) { bmp.recycle(); return }
             val f = fit
             if (f == null) { bmp.recycle(); return }
-            val bright = BoardSampler.sampleBrightness(bmp, cal)
+            val rawBright = BoardSampler.sampleBrightness(bmp, cal)
             bmp.recycle()
+            val bright = OrientationDetect.remapByIndex(rawBright, orientationIdx)
             val obs = Array(64) { i -> SquareClassifier.classify(bright[i], f.emptyBaseline[i], f.midpoint, f.occThreshold) }
             processObservation(obs)
         } catch (e: Exception) {

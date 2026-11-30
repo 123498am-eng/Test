@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -121,6 +122,35 @@ class ChessIntegrationTest {
         for (s in listOf("g1", "f1")) board.sq[parseSquareName(s)!!] = null
         val afterCastle = board.clone(); afterCastle.applyMove(Move(parseSquareName("e1")!!, parseSquareName("g1")!!))
         assertEquals(Move(parseSquareName("e1")!!, parseSquareName("g1")!!), MoveInference.infer(board, photoObs(afterCastle, calibFit)))
+    }
+
+    /**
+     * "체스판(또는 체스판이 보이는 화면)이 어느 쪽으로 돌아가 있든, 네 모서리를 시계 방향으로만 누르면 돼요"
+     * 를 그대로 흉내 냄: 사용자가 a1 이 아니라 h8(180도 반대편) 또는 h1(90도 옆)부터 시계 방향으로 누른
+     * 상황을 만들고, 자동 방향 감지 + 그 뒤 수 추론까지 전체 사슬이 여전히 맞게 동작하는지 확인합니다.
+     * (예: 온라인 체스 사이트가 "검은 쪽이 아래로 오게" 180도 뒤집어 보여 주는 화면을 찍은 경우에 해당)
+     */
+    @Test fun recognizesMovesWhenTheUserStartedTappingFromADifferentCornerOfARotatedBoard() {
+        val dst = floatArrayOf(60f, 900f, 940f, 900f, 940f, 60f, 60f, 60f) // 실제 이미지 속 a1,h1,h8,a8 순서(참값)
+        for (shift in 1..3) {
+            // 사용자가 (a1,h1,h8,a8) 순서를 shift 칸만큼 밀어서(그래도 시계 방향은 그대로) 누른 상황
+            val rotatedDst = FloatArray(8) { i -> dst[(i + shift * 2) % 8] }
+            val cal = BoardCalibration.fromCorners(
+                Pair(rotatedDst[0].toDouble(), rotatedDst[1].toDouble()), Pair(rotatedDst[2].toDouble(), rotatedDst[3].toDouble()),
+                Pair(rotatedDst[4].toDouble(), rotatedDst[5].toDouble()), Pair(rotatedDst[6].toDouble(), rotatedDst[7].toDouble()),
+            )
+            val board = Board.startPos()
+            val rawBright = BoardSampler.sampleBrightness(warp(drawCanonical(board), dst), cal)
+            val detected = OrientationDetect.detect(rawBright)
+            assertEquals("shift=$shift 표준 배치와 어긋나는 칸이 없어야 함", 0, detected.mismatches)
+            assertTrue("shift=$shift 돌아간 걸 알아챘어야 함(그대로는 아닐 것)", shift == 0 || detected.orientationIndex != 0)
+
+            // 그 방향으로 맞춘 채, 조용한 수 하나를 사진에서 여전히 올바르게 알아내는지
+            val afterE4 = board.clone(); afterE4.applyMove(Move(parseSquareName("e2")!!, parseSquareName("e4")!!))
+            val photoBright = OrientationDetect.remapByIndex(BoardSampler.sampleBrightness(warp(drawCanonical(afterE4), dst), cal), detected.orientationIndex)
+            val obs = toObs(photoBright, detected.fit)
+            assertEquals("shift=$shift", Move(parseSquareName("e2")!!, parseSquareName("e4")!!), MoveInference.infer(board, obs))
+        }
     }
 
     @Test fun returnsNullRatherThanGuessingWhenThePhotoIsTooDarkToTrust() {
