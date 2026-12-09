@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>실시간 항공기 추적</title>
+<meta name="description" content="전 세계 항공기 실시간 위치, 과거 기록, 출발/목적지 예측, 기종·운항사 정보를 보여주는 지도">
+<link rel="icon" href="icons/favicon.svg">
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="vendor/markercluster/MarkerCluster.Default.css">
+<link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div id="app">
+  <div id="map"></div>
+
+  <header id="topbar">
+    <button id="menuBtn" class="iconBtn" aria-label="메뉴" title="메뉴">☰</button>
+    <div id="brand">✈ 항공기 추적</div>
+    <div id="searchWrap">
+      <input id="searchInput" type="text" placeholder="콜사인, 등록부호, ICAO24로 검색" autocomplete="off" spellcheck="false">
+    </div>
+    <div id="liveStats" title="현재 화면에 보이는 항공기 수">0대</div>
+    <button id="settingsBtn" class="iconBtn" aria-label="설정" title="설정">⚙</button>
+  </header>
+
+  <div id="searchResults" class="panel" hidden></div>
+
+  <div id="alertBanner" hidden></div>
+
+  <aside id="sidePanel" class="panel" hidden>
+    <div class="panelHeader">
+      <div class="tabs" id="sideTabs">
+        <button class="tabBtn active" data-tab="filters">필터</button>
+        <button class="tabBtn" data-tab="layers">레이어</button>
+        <button class="tabBtn" data-tab="watchlist">관심목록</button>
+        <button class="tabBtn" data-tab="stats">통계</button>
+        <button class="tabBtn" data-tab="alerts">알림</button>
+      </div>
+      <button class="iconBtn closeBtn" data-close="sidePanel">✕</button>
+    </div>
+    <div class="panelBody" id="sideBody"></div>
+  </aside>
+
+  <section id="detailPanel" class="panel" hidden>
+    <div class="panelHeader">
+      <div id="detailTitle">—</div>
+      <button class="iconBtn closeBtn" data-close="detailPanel">✕</button>
+    </div>
+    <div class="panelBody" id="detailBody"></div>
+  </section>
+
+  <div id="settingsModal" class="modalOverlay" hidden>
+    <div class="modal">
+      <div class="panelHeader"><div>설정</div><button class="iconBtn closeBtn" data-close="settingsModal">✕</button></div>
+      <div class="panelBody" id="settingsBody"></div>
+    </div>
+  </div>
+
+  <div id="toastHost"></div>
+
+  <div id="timeSlider" class="panel" hidden>
+    <button class="iconBtn closeBtn" data-close="timeSlider">✕</button>
+    <div id="timeSliderLabel">재생</div>
+    <input id="timeRange" type="range" min="0" max="100" value="100">
+    <button id="timePlayBtn" class="iconBtn">▶</button>
+  </div>
+
+  <footer id="statusBar">
+    <span id="dataStatus">연결 중…</span>
+    <span id="creditStatus"></span>
+    <span id="clockStatus"></span>
+  </footer>
+</div>
+
+<script src="vendor/leaflet/leaflet.js"></script>
+<script src="vendor/leaflet/leaflet.rotatedMarker.js"></script>
+<script src="vendor/markercluster/leaflet.markercluster.js"></script>
+<script src="vendor/pako/pako_inflate.min.js"></script>
+<script src="js/gzjson.js"></script>
+<script src="js/storage.js"></script>
+<script src="js/units.js"></script>
+<script src="js/countries.js"></script>
+<script src="js/callsigns.js"></script>
+<script src="js/aircraftDb.js"></script>
+<script src="js/airportsDb.js"></script>
+<script src="js/opensky.js"></script>
+<script src="js/history.js"></script>
+<script src="js/predict.js"></script>
+<script src="js/alerts.js"></script>
+<script src="js/map.js"></script>
+<script src="js/charts.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
