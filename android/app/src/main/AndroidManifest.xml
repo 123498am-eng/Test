@@ -61,6 +61,7 @@
         <activity android:name=".NetToolActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".ChessActivity" android:exported="false" android:screenOrientation="portrait" />
         <activity android:name=".ChessScreenActivity" android:exported="false" android:screenOrientation="portrait" />
+        <activity android:name=".FlightTrackerActivity" android:exported="false" android:screenOrientation="portrait" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

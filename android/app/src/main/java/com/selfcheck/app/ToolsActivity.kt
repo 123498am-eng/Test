@@ -32,6 +32,7 @@ class ToolsActivity : ColumnActivity() {
             entries += Entry("정밀 얼굴 분석", "얼굴 비교", "두 사진 속 사람이 얼마나 닮았는지 %와 같은 사람인지 판정 (기준 사진 여러 장 가능, 카메라로 찍기)") { Intent(ctx, FaceCompareActivity::class.java) }
             entries += Entry("정밀 얼굴 분석", "3D 얼굴 (실시간 카메라)", "카메라로 얼굴 3D 모델 만들기") { Intent(ctx, LiveActivity::class.java) }
             entries += Entry("음성", "실시간 음성 변조", "여성·귀여운 소녀 4가지·뉴스 아나운서 여성/남성 5가지씩 등 60가지 목소리·효과 (음높이와 목소리 굵기를 따로 바꿔 자연스럽게), 녹음·공유") { Intent(ctx, VoiceChangerActivity::class.java) }
+            entries += Entry("항공기 추적", "실시간 항공기 추적 지도", "전 세계 항공기 실시간 위치·과거 기록·출발지/목적지 예측·기종·운항사, 확대 가능한 지도 + 50가지 이상의 추가 기능") { Intent(ctx, FlightTrackerActivity::class.java) }
             photo("얼굴 보정", "skin_smooth", "spot_remove", "teeth", "eye_big", "face_slim", "lip", "symmetry")
             photo("인물·증명사진", "portrait", "id_photo")
             photo("개인정보 보호", "mosaic", "plate_blur", "exif")
@@ -93,7 +94,7 @@ class ToolsActivity : ColumnActivity() {
     private lateinit var chipBox: LinearLayout
 
     private fun iconOf(group: String) = mapOf(
-        "정밀 얼굴 분석" to "🧖", "음성" to "🎙️", "얼굴 보정" to "💄", "인물·증명사진" to "🆔", "개인정보 보호" to "🛡️", "사진 편집" to "🖼️",
+        "정밀 얼굴 분석" to "🧖", "음성" to "🎙️", "항공기 추적" to "✈️", "얼굴 보정" to "💄", "인물·증명사진" to "🆔", "개인정보 보호" to "🛡️", "사진 편집" to "🖼️",
         "필터·효과" to "🎨", "문서·글자·색" to "📄", "실시간 카메라" to "📷", "보안·생활" to "🔐", "네트워크" to "🌐", "센서" to "📡",
         NetGroups.IP to "🧮", NetGroups.CONVERT to "🔁", NetGroups.HASH to "🔑", NetGroups.DNS to "🧭", NetGroups.DIAG to "🩺", NetGroups.LAN to "🏠",
         NetGroups.SPEED to "🚀", NetGroups.WIFI to "📶", NetGroups.GEN to "🛠️", NetGroups.REF to "📚", NetGroups.CMD to "💻",
