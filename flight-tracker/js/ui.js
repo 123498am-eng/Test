@@ -63,10 +63,12 @@ const UI = (() => {
       el.textContent = `요청 한도 도달 · ${secs}초 후 재시도`;
       el.style.color = 'var(--warn)';
     } else if (s.kind === 'network_error') {
-      el.textContent = '네트워크 오류 · 재시도 중';
+      const extra = s.consecutiveFailures > 1 ? ` · 연속 ${s.consecutiveFailures}회, 점점 느리게 재시도` : ' · 재시도 중';
+      el.textContent = 'OpenSky 서버 연결 실패' + extra;
       el.style.color = 'var(--danger)';
     } else {
-      el.textContent = '오류: ' + s.message;
+      const extra = s.consecutiveFailures > 1 ? ` (연속 ${s.consecutiveFailures}회)` : '';
+      el.textContent = `OpenSky 오류: ${s.message}${extra}`;
       el.style.color = 'var(--danger)';
     }
   }

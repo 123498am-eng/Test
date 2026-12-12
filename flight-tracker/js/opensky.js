@@ -3,6 +3,9 @@ const OpenSky = (() => {
   const FIELDS = ['icao24', 'callsign', 'originCountry', 'timePosition', 'lastContact', 'longitude',
     'latitude', 'baroAltitude', 'onGround', 'velocity', 'trueTrack', 'verticalRate', 'sensors',
     'geoAltitude', 'squawk', 'spi', 'positionSource', 'category'];
+  // 지도를 많이 축소했을 때 "전세계" 급 조회가 나가지 않도록 상한을 둠(서버 과부하·거부 가능성을 줄임).
+  // OpenSky 크레딧 기준 3구간 경계값(제곱도)과 맞춤.
+  const MAX_QUERY_AREA = 400;
 
   let bbox = null;
   let timer = null;
@@ -30,6 +33,18 @@ const OpenSky = (() => {
     return Math.abs(b.lamax - b.lamin) * Math.abs(b.lomax - b.lomin);
   }
 
+  function clampBBoxArea(b, maxArea) {
+    const area = bboxArea(b);
+    if (area <= maxArea || area === 0) return b;
+    const scale = Math.sqrt(maxArea / area);
+    const latC = (b.lamax + b.lamin) / 2, lonC = (b.lomax + b.lomin) / 2;
+    const latSpan = Math.abs(b.lamax - b.lamin) * scale, lonSpan = Math.abs(b.lomax - b.lomin) * scale;
+    return {
+      lamin: Math.max(-90, latC - latSpan / 2), lamax: Math.min(90, latC + latSpan / 2),
+      lomin: lonC - lonSpan / 2, lomax: lonC + lonSpan / 2,
+    };
+  }
+
   function creditTier(area) {
     if (area <= 25) return 1;
     if (area <= 100) return 2;
@@ -37,16 +52,19 @@ const OpenSky = (() => {
     return 4;
   }
 
-  function adaptiveIntervalMs(baseSeconds, bucketRemaining) {
+  function adaptiveIntervalMs(baseSeconds, bucketRemaining, failures) {
     let mult = 1;
     if (bucketRemaining == null) mult = 1;
     else if (bucketRemaining < 10) mult = 8;
     else if (bucketRemaining < 50) mult = 4;
     else if (bucketRemaining < 150) mult = 2;
+    // 연속 실패 시 지수 백오프(최대 10배). OpenSky 쪽이 일시적으로 불안정/과부하일 때
+    // 같은 간격으로 계속 두드리지 않도록 함.
+    if (failures) mult = Math.max(mult, Math.min(10, Math.pow(2, failures)));
     return Math.max(baseSeconds, baseSeconds * mult) * 1000;
   }
 
-  function setBBox(b) { bbox = b; }
+  function setBBox(b) { bbox = b ? clampBBoxArea(b, MAX_QUERY_AREA) : b; }
 
   function readLimitHeaders(res, bucket) {
     const rem = res.headers.get('X-Rate-Limit-Remaining');
@@ -90,7 +108,7 @@ const OpenSky = (() => {
     stop();
     const tick = async () => {
       await pollOnce();
-      const interval = adaptiveIntervalMs(baseSeconds, remaining.states);
+      const interval = adaptiveIntervalMs(baseSeconds, remaining.states, consecutiveFailures);
       timer = setTimeout(tick, interval);
     };
     tick();
